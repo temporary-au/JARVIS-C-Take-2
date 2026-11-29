@@ -1,38 +1,87 @@
-name: Fix USB Workflow Location
+name: Rebuild JARVIS executable and complete internal runtime
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - "**/*.py"
+      - "requirements.txt"
+      - "Config/**"
+      - ".github/workflows/build-usb.yml"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  fix-usb:
+  build-windows:
     runs-on: windows-latest
-
+    timeout-minutes: 120
     steps:
-      - name: Checkout repository
+      - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Verify and copy USB workflow
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies including mathematics engine
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -r requirements.txt
 
-          $source = "JARVIS_USB/.github/workflows/build-usb.yml"
-          $destination = "JARVIS_USB/.github/workflows/build-usb.yml"
-
-          if (!(Test-Path $source)) {
-              throw "USB workflow source is missing. It must be added to the repository first."
-          }
-
-          Write-Host "USB workflow already exists."
-
-      - name: Verify file
+      - name: Verify mathematics and compile source
         shell: pwsh
         run: |
-          if (!(Test-Path "JARVIS_USB/.github/workflows/build-usb.yml")) {
-              throw "USB workflow is missing."
-          }
+          python -c "import sympy, scipy, numpy; print('SymPy', sympy.__version__); print('SciPy', scipy.__version__); print('NumPy', numpy.__version__)"
+          python -m compileall -q app.py core tests
+          python -m unittest discover -s tests -v
 
-          Write-Host "USB workflow successfully verified."
+      - name: Build clean Windows onedir application
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean --onedir --windowed `
+            --name JARVIS `
+            --collect-all PySide6 `
+            --collect-all llama_cpp `
+            --collect-all faster_whisper `
+            --collect-all ctranslate2 `
+            --collect-all sounddevice `
+            --collect-all soundfile `
+            --collect-all piper `
+            --collect-all onnxruntime `
+            --collect-all libzim `
+            --collect-all numpy `
+            --collect-all scipy `
+            --collect-all sympy `
+            app.py
+
+          $exe = "dist/JARVIS/JARVIS.exe"
+          $internal = "dist/JARVIS/_internal"
+          if (-not (Test-Path $exe -PathType Leaf)) { throw "JARVIS.exe was not created." }
+          if (-not (Test-Path $internal -PathType Container)) { throw "PyInstaller _internal folder was not created." }
+
+          $target = "dist/JARVIS_USB_Replacement"
+          New-Item -ItemType Directory -Force -Path $target | Out-Null
+          Copy-Item -Force $exe $target
+          Copy-Item -Recurse -Force $internal $target
+
+          if (-not (Test-Path "$target/JARVIS.exe" -PathType Leaf)) { throw "Replacement JARVIS.exe missing." }
+          if (-not (Test-Path "$target/_internal" -PathType Container)) { throw "Replacement _internal missing." }
+          if (-not (Test-Path "$target/_internal/sympy" -PathType Container)) { throw "SymPy missing from rebuilt runtime." }
+          if (-not (Test-Path "$target/_internal/scipy" -PathType Container)) { throw "SciPy missing from rebuilt runtime." }
+          if (-not (Test-Path "$target/_internal/numpy" -PathType Container)) { throw "NumPy missing from rebuilt runtime." }
+
+          Write-Host "Artifact contains only the executable and complete _internal runtime:"
+          Get-ChildItem $target -Force | Format-Table Name, Mode, Length
+
+      - name: Upload JARVIS.exe and complete _internal folder
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS_EXE_and_INTERNAL_MATHS_4096
+          path: dist/JARVIS_USB_Replacement/
+          if-no-files-found: error
+          retention-days: 14
